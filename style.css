@@ -5,3 +5,117 @@ html, body {
 canvas {
   display: block;
 }
+
+/* Tweakpane pinned bottom-right */
+.tp-dfwv {
+  position: fixed;
+  bottom: 10px;
+  right: 10px;
+  z-index: 1000;
+}
+
+/* Canvas hint / status text (an overlay so it never ends up in saved images) */
+#hint {
+  position: fixed;
+  left: 10px;
+  bottom: 10px;
+  color: #fff;
+  font: 10px/1.5 sans-serif;
+  white-space: pre;
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Multi-line text input inside the Text folder */
+.ga-text-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 4px;
+}
+.ga-text-row textarea {
+  flex: 1;
+  min-width: 0;
+  box-sizing: border-box;
+  resize: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: 2px;
+  padding: 4px 6px;
+  font: inherit;
+  line-height: 1.4;
+  color: var(--in-fg, #e5e5e5);
+  background-color: var(--in-bg, rgba(0, 0, 0, 0.3));
+}
+.ga-text-row textarea:focus {
+  outline: none;
+}
+.ga-expand {
+  flex: none;
+  width: 24px;
+  height: 20px;
+  border: 0;
+  border-radius: 2px;
+  padding: 0;
+  cursor: pointer;
+  color: var(--btn-fg, #e5e5e5);
+  background-color: var(--btn-bg, rgba(255, 255, 255, 0.15));
+}
+
+/* Reset to Default + Save, side by side */
+.ga-btn-row {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+}
+.ga-btn-row .tp-btnv_b {
+  flex: 1;
+}
+
+/* Font dropdown + upload icon, in the Text folder */
+.ga-font-row {
+  display: flex;
+  gap: 4px;
+  padding: 0 4px 4px;
+}
+.ga-font-row select {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  border: 0;
+  border-radius: 2px;
+  padding: 0 4px;
+  font: inherit;
+  cursor: pointer;
+  color: var(--btn-fg, #2e2e2e);
+  background-color: var(--btn-bg, #b5b5bd);
+}
+.ga-icon-btn {
+  flex: none;
+  width: 24px;
+  height: 20px;
+  border: 0;
+  border-radius: 2px;
+  padding: 0;
+  cursor: pointer;
+  color: var(--btn-fg, #2e2e2e);
+  background-color: var(--btn-bg, #b5b5bd);
+}
+.ga-font-row[hidden] {
+  display: none;
+}
+.ga-font-row input[type="text"] {
+  flex: 1;
+  min-width: 0;
+  height: 20px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 2px;
+  padding: 0 6px;
+  font: inherit;
+  color: var(--in-fg, #e5e5e5);
+  background-color: var(--in-bg, rgba(0, 0, 0, 0.3));
+}
+.ga-font-row input[type="text"]:focus {
+  outline: none;
+}

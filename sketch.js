@@ -1,10 +1,29 @@
-let aArray = [];
-let cg;
-let pane;
-let currentFont;
-let clickCount = 0;
-let clickTimer;
-let params = {
+const MAX_LINES = 5;
+const MAX_CHARS = 12; // per line
+const LINE_HEIGHT = 1; // multiple of fontSize
+const GIFENC_URL = "https://cdn.jsdelivr.net/npm/gifenc@1.0.3/dist/gifenc.esm.js";
+const GIF_MAX_WIDTH = 640;
+const GIF_MAX_FRAMES = 180;
+
+// Built-in fonts: Fontsource mirrors of Google Fonts on jsDelivr (TTF, CORS-enabled).
+// textToPoints needs the actual font file, not just a CSS @font-face.
+const fontsourceUrl = (id, weight) =>
+  `https://cdn.jsdelivr.net/fontsource/fonts/${id}@latest/latin-${weight}-normal.ttf`;
+
+// label -> font file URL. Featured fonts are listed here; uploads are added at runtime.
+// The rest of Google Fonts is listed lazily (see loadGoogleList) and resolved by family name.
+const fontSources = new Map([
+  ["Work Sans", fontsourceUrl("work-sans", 900)],
+  ["Rubik Mono One", fontsourceUrl("rubik-mono-one", 400)],
+  ["Bodoni Moda", fontsourceUrl("bodoni-moda", 900)], // fat face
+  ["Holtwood One SC", fontsourceUrl("holtwood-one-sc", 400)], // wood type
+  ["Pirata One", fontsourceUrl("pirata-one", 400)], // blackletter
+  ["Pinyon Script", fontsourceUrl("pinyon-script", 400)], // calligraphy
+  ["Zilla Slab", fontsourceUrl("zilla-slab", 700)], // slab serif
+  ["Vollkorn", fontsourceUrl("vollkorn", 800)], // humanist serif
+]);
+
+const DEFAULTS = {
   text: "a/",
   fontSize: 350,
   sampleFactor: 0.25,
@@ -13,365 +32,787 @@ let params = {
   bgColor: "#4830DA",
   strokeWeight: 1,
   strokeCap: "round",
-  fontFamily: "Bebas Neue",
-  Scale: 0.000,
+  fontFamily: "Work Sans",
+  Scale: 0.0,
   Strength: 0,
   strokeType: "solid",
   cornerRounding: 1,
   loopDuration: 1800,
+  // Lab (experimental)
+  shape: "rect",
+  gradientMode: "none",
+  shapeColor2: "#FFD400",
+  wave: 0,
+  autoPilot: false,
+  motionSpeed: 3,
+  seed: 1,
 };
+const params = { ...DEFAULTS };
+
+let aArray = []; // glyph points, relative to canvas center
+let pointBounds = { minX: 0, maxX: 1, minY: 0, maxY: 1, maxR: 1 };
+let cnv;
+let pane;
+let fontSelect;
+const googleFonts = new Map(); // family -> { id, weights }, filled the first time "Add Google Font" is used
+const addedGoogle = new Set(); // Google families the user has added to the dropdown
+let googleListPromise = null;
+const ADD_GOOGLE = "__add_google__";
+let googleRow;
+let googleInput;
+let googleDatalist;
+let currentFont;
+let fontRequest = 0; // id of the latest font request; older loads are ignored
+const fontCache = new Map(); // label -> p5.Font
+let held = null; // { mx, my, frame } while a look is held
+let pointer = { x: 0, y: 0 }; // last mouse position over the canvas
+let capturing = false;
+let hintEl;
+let statusMsg = "";
+let statusTimer;
+let setTextAreaValue = () => {};
+let dotPattern = null;
+let dotPatternKey = "";
 
 function setup() {
-  createCanvas(windowWidth, windowHeight);
-  cg = createGraphics(windowWidth, windowHeight); // for additional layer
+  cnv = createCanvas(windowWidth, windowHeight);
+  pointer = { x: width * 0.7, y: height * 0.65 };
 
-  text("hi", windowWidth / 4, windowHeight / 4);
+  loadFromHash();
+  noiseSeed(params.seed);
 
-  // Create Tweakpane
+  hintEl = document.createElement("div");
+  hintEl.id = "hint";
+  document.body.appendChild(hintEl);
+  updateHint();
+
   pane = new Tweakpane.Pane();
 
-  // Create folders for each group of options
+  // --- Text ---
   const textFolder = pane.addFolder({ title: "Text" });
   textFolder
-    .addInput(params, "text", { label: "Text", maxLength: 10 })
-    .on("change", updateLetter);
+    .addBinding(params, "fontSize", { label: "Size", min: 100, max: 1000, step: 10 })
+    .on("change", generatePoints);
   textFolder
-    .addInput(params, "fontFamily", {
-      label: "Font",
-      options: {
-        "Inter": "Inter",
-        "Roboto": "Roboto",
-        "Montserrat": "Montserrat",
-        "Work Sans": "Work Sans",
-        "Open Sans": "Open Sans",
-        "Poppins": "Poppins",
-        "Playfair Display": "Playfair Display",
-        "Merriweather": "Merriweather",
-        "Lora": "Lora",
-        "Crimson Text": "Crimson Text",
-        "EB Garamond": "EB Garamond",
-        "Bebas Neue": "Bebas Neue",
-        "Oswald": "Oswald",
-        "Righteous": "Righteous",
-        "Alfa Slab One": "Alfa Slab One",
-        "Rubik Mono One": "Rubik Mono One",
-        "Roboto Mono": "Roboto Mono",
-        "Source Code Pro": "Source Code Pro",
-        "JetBrains Mono": "JetBrains Mono",
-        "IBM Plex Mono": "IBM Plex Mono",
-        "Pacifico": "Pacifico",
-        "Dancing Script": "Dancing Script",
-        "Great Vibes": "Great Vibes",
-        "Satisfy": "Satisfy",
-      },
-    })
-    .on("change", updateLetter);
-  textFolder
-    .addInput(params, "fontSize", { label: "Size", min: 100, max: 1000, step: 10 })
-    .on("change", updateLetter);
-  textFolder
-    .addInput(params, "sampleFactor", { label: "Sample", min: 0.1, max: 1, step: 0.01 })
-    .on("change", updateLetter);
+    .addBinding(params, "sampleFactor", { label: "Sample", min: 0.1, max: 1, step: 0.01 })
+    .on("change", generatePoints);
+  buildFontRow(textFolder); // both rows are prepended, so they sit above the sliders
+  buildTextArea(textFolder);
 
+  // --- Colors ---
   const colorFolder = pane.addFolder({ title: "Colors" });
-  colorFolder.addInput(params, "strokeColor", { label: "Stroke" });
-  colorFolder.addInput(params, "shapeColor", { label: "Shape" });
-  colorFolder.addInput(params, "bgColor", { label: "BG" });
+  colorFolder.addBinding(params, "strokeColor", { label: "Stroke" });
+  colorFolder.addBinding(params, "shapeColor", { label: "Shape" });
+  colorFolder.addBinding(params, "bgColor", { label: "BG" });
 
+  // --- Stroke ---
   const strokeFolder = pane.addFolder({ title: "Stroke" });
-  strokeFolder.addInput(params, "strokeWeight", {
+  strokeFolder.addBinding(params, "strokeWeight", {
     label: "Weight",
     min: 0.1,
     max: 3,
     step: 0.1,
   });
-  strokeFolder.addInput(params, "strokeType", {
+  strokeFolder.addBinding(params, "strokeType", {
     label: "Type",
     options: { Solid: "solid", Dotted: "dotted", Dashed: "dashed" },
   });
-  strokeFolder.addInput(params, "cornerRounding", {
+  strokeFolder.addBinding(params, "cornerRounding", {
     label: "Corner",
     min: 1,
     max: 10,
     step: 1,
   });
 
+  // --- Displacement ---
   const displacementFolder = pane.addFolder({ title: "Displacement" });
-  displacementFolder.addInput(params, "Scale", {
+  displacementFolder.addBinding(params, "Scale", {
     label: "Scale",
     min: 0.001,
     max: 0.1,
     step: 0.001,
-    description: "Controls the scale of the noise field",
   });
-
-  displacementFolder.addInput(params, "Strength", {
+  displacementFolder.addBinding(params, "Strength", {
     label: "Strength",
     min: 0,
     max: 100,
     step: 1,
-    description: "Controls the strength of the displacement",
   });
-
-  displacementFolder.addInput(params, "loopDuration", {
+  displacementFolder.addBinding(params, "loopDuration", {
     label: "Loop",
     min: 300,
     max: 3600,
     step: 100,
-    description: "Duration of one loop cycle in frames",
   });
 
-  // Add a button to reset to the default state
-  pane.addButton({ title: "Reset to Default" }).on("click", resetToDefault);
+  // --- Lab: experiments to try out, keep or cut ---
+  const labFolder = pane.addFolder({ title: "Lab (experimental)", expanded: false });
+  labFolder.addBinding(params, "shape", {
+    label: "Shape",
+    options: { Rectangle: "rect", Ellipse: "ellipse", Triangle: "triangle" },
+  });
+  labFolder.addBinding(params, "gradientMode", {
+    label: "Gradient",
+    options: { Off: "none", Horizontal: "horizontal", Vertical: "vertical", Radial: "radial" },
+  });
+  labFolder.addBinding(params, "shapeColor2", { label: "Color 2" });
+  labFolder.addBinding(params, "wave", { label: "Wave", min: 0, max: 1, step: 0.01 });
+  labFolder.addBinding(params, "autoPilot", { label: "Autopilot" });
+  labFolder.addBinding(params, "motionSpeed", { label: "Speed", min: 1, max: 8, step: 1 });
+  labFolder
+    .addBinding(params, "seed", { label: "Seed", min: 1, max: 999, step: 1 })
+    .on("change", () => noiseSeed(params.seed));
+  addButtonRow(labFolder.element.querySelector(".tp-fldv_c"), [
+    ["Randomize", randomize],
+    ["Copy Link", copyLink],
+  ]);
 
-  // Position the Tweakpane on the right side using CSS
-  const style = document.createElement("style");
-  style.innerHTML = `
-    .tp-dfwv {
-      position: fixed;
-      bottom: 10px;
-      right: 10px;
-      z-index: 1000;
-    }
-  `;
+  addButtonRow(pane.element.querySelector(".tp-rotv_c") || pane.element, [
+    ["Reset to Default", resetToDefault],
+    ["Save", saveArtwork],
+  ]);
 
-  document.head.appendChild(style);
+  // Rectangle size follows the last mouse position over the canvas, so moving the
+  // mouse to the panel doesn't distort the look (or a Save).
+  window.addEventListener("pointermove", (e) => {
+    if (e.target === cnv.elt) pointer = { x: e.clientX, y: e.clientY };
+  });
+  // Hold: double click the canvas to freeze the current look, Esc to release.
+  window.addEventListener("dblclick", (e) => {
+    if (e.target !== cnv.elt) return;
+    held = { mx: pointer.x, my: pointer.y, frame: frameCount };
+    updateHint();
+  });
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") releaseHold();
+  });
 
-  updateLetter();
+  setFont(params.fontFamily);
 }
 
-function updateLetter() {
-  // Limit the input to 10 letters
-  params.text = params.text.slice(0, 10);
+// ---------- UI builders ----------
 
-  // Update the font size
-  textSize(params.fontSize);
+function buildTextArea(folder) {
+  const row = document.createElement("div");
+  row.className = "ga-text-row";
 
-  // Load the selected Google Font and convert to points
-  // Using textFont with the font family name for rendering
-  textFont(params.fontFamily);
+  const ta = document.createElement("textarea");
+  ta.rows = 1;
+  ta.spellcheck = false;
+  ta.value = params.text;
 
-  // For textToPoints, we need to load the font file
-  // This is a workaround - load font asynchronously and update when ready
-  if (!currentFont || currentFont.fontFamily !== params.fontFamily) {
-    loadFont(getFontUrl(params.fontFamily), (font) => {
-      currentFont = font;
-      currentFont.fontFamily = params.fontFamily;
-      generatePoints();
-    });
-  } else {
-    generatePoints();
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "ga-expand";
+  toggle.title = "Expand / collapse text box";
+  toggle.textContent = "⤢";
+
+  let expanded = false;
+  const syncRows = () => {
+    const lines = ta.value.split("\n").length;
+    ta.rows = expanded ? MAX_LINES : Math.min(Math.max(lines, 1), MAX_LINES);
+  };
+
+  ta.addEventListener("input", () => {
+    const clean = sanitizeText(ta.value);
+    if (clean !== ta.value) {
+      const pos = Math.min(ta.selectionStart, clean.length);
+      ta.value = clean;
+      ta.setSelectionRange(pos, pos);
+    }
+    params.text = clean;
+    syncRows();
+    generatePoints(); // live: no blur / Enter needed
+  });
+
+  toggle.addEventListener("click", () => {
+    expanded = !expanded;
+    toggle.textContent = expanded ? "⤡" : "⤢";
+    syncRows();
+  });
+
+  setTextAreaValue = (value) => {
+    ta.value = value;
+    syncRows();
+  };
+  syncRows();
+
+  row.append(ta, toggle);
+  folder.element.querySelector(".tp-fldv_c").prepend(row);
+}
+
+function buildFontRow(folder) {
+  const wrap = document.createElement("div");
+
+  // Row 1: font dropdown + upload icon
+  const row = document.createElement("div");
+  row.className = "ga-font-row";
+
+  fontSelect = document.createElement("select");
+  fontSelect.title = "Font";
+  fontSelect.addEventListener("change", () => {
+    if (fontSelect.value === ADD_GOOGLE) {
+      syncFontSelect(); // keep showing the current font
+      openGoogleRow();
+      return;
+    }
+    params.fontFamily = fontSelect.value;
+    setFont(params.fontFamily);
+  });
+
+  const fileInput = document.createElement("input");
+  fileInput.type = "file";
+  fileInput.accept = ".ttf,.otf,.woff";
+  fileInput.addEventListener("change", () => {
+    if (fileInput.files[0]) loadUploadedFont(fileInput.files[0]);
+    fileInput.value = "";
+  });
+  const upload = document.createElement("button");
+  upload.type = "button";
+  upload.className = "ga-icon-btn";
+  upload.title = "Upload your own font (.ttf .otf .woff)";
+  upload.textContent = "↑";
+  upload.addEventListener("click", () => fileInput.click());
+  row.append(fontSelect, upload);
+
+  // Row 2 (hidden until "Add Google Font…" is chosen): type-to-search box
+  googleRow = document.createElement("div");
+  googleRow.className = "ga-font-row";
+  googleRow.hidden = true;
+  googleDatalist = document.createElement("datalist");
+  googleDatalist.id = "ga-google-fonts";
+  googleInput = document.createElement("input");
+  googleInput.type = "text";
+  googleInput.setAttribute("list", googleDatalist.id);
+  googleInput.autocomplete = "off";
+  googleInput.spellcheck = false;
+  // Picking a suggestion commits right away; plain typing waits for Enter / blur
+  // (so "Roboto" doesn't fire while you're still typing "Roboto Mono").
+  googleInput.addEventListener("input", (e) => {
+    if (!(e instanceof InputEvent) || e.inputType === "insertReplacementText") {
+      pickGoogleFont(googleInput.value);
+    }
+  });
+  googleInput.addEventListener("change", () => pickGoogleFont(googleInput.value));
+  googleInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.stopPropagation();
+      googleRow.hidden = true;
+    }
+  });
+  googleInput.addEventListener("blur", () => setTimeout(() => (googleRow.hidden = true), 200));
+  googleRow.append(googleInput, googleDatalist);
+
+  wrap.append(row, googleRow);
+  folder.element.querySelector(".tp-fldv_c").prepend(wrap);
+  rebuildFontSelect();
+}
+
+// Uploaded, Featured, any Google fonts the user added, then the "add" entry.
+function rebuildFontSelect() {
+  const group = (label, families) => {
+    if (!families.length) return;
+    const g = document.createElement("optgroup");
+    g.label = label;
+    for (const f of families) g.append(new Option(f, f));
+    fontSelect.append(g);
+  };
+  fontSelect.replaceChildren();
+  const local = [...fontSources.keys()];
+  group("Uploaded", local.filter((f) => f.includes("(upload)")));
+  group("Featured", local.filter((f) => !f.includes("(upload)")));
+  group("Google Fonts", [...addedGoogle]);
+  fontSelect.append(new Option("+ Add Google Font…", ADD_GOOGLE));
+  syncFontSelect();
+}
+
+function syncFontSelect() {
+  if (![...fontSelect.options].some((o) => o.value === params.fontFamily)) {
+    fontSelect.prepend(new Option(params.fontFamily, params.fontFamily)); // e.g. a shared link, until it resolves
+  }
+  fontSelect.value = params.fontFamily;
+}
+
+async function openGoogleRow() {
+  googleRow.hidden = false;
+  googleInput.value = "";
+  if (!googleFonts.size) {
+    googleInput.disabled = true;
+    googleInput.placeholder = "Loading Google Fonts…";
+    await ensureGoogleList();
+    if (!googleFonts.size) {
+      googleRow.hidden = true;
+      setStatus("COULDN'T LOAD GOOGLE FONTS", 4000);
+      return;
+    }
+  }
+  googleInput.disabled = false;
+  googleInput.placeholder = "Search Google Fonts…";
+  googleInput.focus();
+}
+
+function pickGoogleFont(name) {
+  const wanted = name.trim().toLowerCase();
+  if (!wanted) return;
+  const family = [...googleFonts.keys()].find((f) => f.toLowerCase() === wanted);
+  googleInput.value = ""; // avoids a second commit from the blur/change that follows
+  if (!family) {
+    setStatus(`"${name.trim().toUpperCase()}" NOT FOUND ON GOOGLE FONTS`, 3000);
+    return;
+  }
+  googleRow.hidden = true;
+  addedGoogle.add(family);
+  params.fontFamily = family;
+  rebuildFontSelect();
+  setFont(family);
+}
+
+function addButtonRow(container, buttons) {
+  const row = document.createElement("div");
+  row.className = "ga-btn-row";
+  for (const [title, fn] of buttons) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "tp-btnv_b";
+    b.textContent = title;
+    b.addEventListener("click", fn);
+    row.appendChild(b);
+  }
+  container.appendChild(row);
+}
+
+function updateHint() {
+  hintEl.textContent = [
+    statusMsg,
+    held ? "HELD" : "DOUBLE CLICK TO HOLD",
+    "ESC TO STOP",
+  ]
+    .filter(Boolean)
+    .join("\n");
+}
+
+function setStatus(msg, clearAfterMs) {
+  statusMsg = msg;
+  clearTimeout(statusTimer);
+  if (msg && clearAfterMs) {
+    statusTimer = setTimeout(() => setStatus(""), clearAfterMs);
+  }
+  updateHint();
+}
+
+function releaseHold() {
+  held = null;
+  updateHint();
+}
+
+// ---------- Fonts ----------
+
+const loadFontAsync = (url) =>
+  new Promise((resolve, reject) => loadFont(url, resolve, reject));
+
+// The Google Fonts list (~35 KB gzipped) is only fetched when the user first asks for it
+// (or opens a shared link that names a Google font). Font files are downloaded when picked.
+const ensureGoogleList = () => (googleListPromise ||= loadGoogleList());
+
+async function loadGoogleList() {
+  try {
+    const res = await fetch("https://api.fontsource.org/v1/fonts?type=google");
+    if (!res.ok) throw new Error(res.status);
+    for (const f of await res.json()) {
+      if (f.subsets.includes("latin") && f.category !== "icons") {
+        googleFonts.set(f.family, { id: f.id, weights: f.weights });
+        googleDatalist.append(new Option(f.family));
+      }
+    }
+  } catch (err) {
+    console.warn("Couldn't load the Google Fonts list.", err);
+    googleListPromise = null; // allow a retry
   }
 }
 
-function getFontUrl(fontName) {
-  // Map Google Font names to their CDN URLs
-  const fontUrls = {
-    // Sans Serif
-    "Inter": "https://fonts.gstatic.com/s/inter/v18/UcCO3FwrK3iLTeHuS_fvQtMwCp50KnMw2boKoduKmMEVuFuYAZ9hiA.ttf",
-    "Roboto": "https://fonts.gstatic.com/s/roboto/v30/KFOlCnqEu92Fr1MmEU9fCRc4AMP6lbBP.ttf",
-    "Montserrat": "https://fonts.gstatic.com/s/montserrat/v26/JTUHjIg1_i6t8kCHKm4532VJOt5-QNFgpCvC73w0aXpsog.ttf",
-    "Work Sans": "https://fonts.gstatic.com/s/worksans/v19/QGY_z_wNahGAdqQ43RhVcIgYT2Xz5u32K0nWNigDp6_cOyA.ttf",
-    "Open Sans": "https://fonts.gstatic.com/s/opensans/v40/memSYaGs126MiZpBA-UvWbX2vVnXBbObj2OVZyOOSr4dVJWUgsjZ0C4nY1M2xLER.ttf",
-    "Poppins": "https://fonts.gstatic.com/s/poppins/v21/pxiByp8kv8JHgFVrLDD4Z1JlFc-K.ttf",
-    // Serif
-    "Playfair Display": "https://fonts.gstatic.com/s/playfairdisplay/v37/nuFvD-vYSZviVYUb_rj3ij__anPXJzDwcbmjWBN2PKdFvXDZbtY.ttf",
-    "Merriweather": "https://fonts.gstatic.com/s/merriweather/v30/u-4n0qyriQwlOrhSvowK_l521wRZWMf6hPvhPUWH.ttf",
-    "Lora": "https://fonts.gstatic.com/s/lora/v35/0QI6MX1D_JOuGQbT0gvTJPa787weuyJGmKxemMeZ.ttf",
-    "Crimson Text": "https://fonts.gstatic.com/s/crimsontext/v19/wlppgwHKFkZgtmSR3NB0oRJfbwhT.ttf",
-    "EB Garamond": "https://fonts.gstatic.com/s/ebgaramond/v27/SlGDmQSNjdsmc35JDF1K5E55YMjF_7DPuGi-6_RUA4V-e6yHgQ.ttf",
-    // Display
-    "Bebas Neue": "https://fonts.gstatic.com/s/bebasneue/v14/JTUSjIg69CK48gW7PXooxW5rygbi49c.ttf",
-    "Oswald": "https://fonts.gstatic.com/s/oswald/v53/TK3_WkUHHAIjg75cFRf3bXL8LICs1_FvsUZiZQ.ttf",
-    "Righteous": "https://fonts.gstatic.com/s/righteous/v17/1cXxaUPXBpj2rGoU7C9mj3uEicG01A.ttf",
-    "Alfa Slab One": "https://fonts.gstatic.com/s/alfaslabone/v19/6NUQ8FmMKwSEKjnm5-4v-4Jh6dVretWvYmE.ttf",
-    "Rubik Mono One": "https://fonts.gstatic.com/s/rubikmonoone/v18/UqyJK8kPP3hjw6ANTdfRk9YSN-8wRqQrc_j9.ttf",
-    // Mono
-    "Roboto Mono": "https://fonts.gstatic.com/s/robotomono/v23/L0xuDF4xlVMF-BfR8bXMIhJHg45mwgGEFl0_3vqPQ--5Ip2sSQ.ttf",
-    "Source Code Pro": "https://fonts.gstatic.com/s/sourcecodepro/v23/HI_diYsKILxRpg3hIP6sJ7fM7PqPMcMnZFqUwX28DMyQtMlrQA6H.ttf",
-    "JetBrains Mono": "https://fonts.gstatic.com/s/jetbrainsmono/v18/tDbY2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKxTOlOVkA.ttf",
-    "IBM Plex Mono": "https://fonts.gstatic.com/s/ibmplexmono/v19/-F6pfjptAgt5VM-kVkqdyU8n3kwq0n1hj-sNFQ.ttf",
-    // Script
-    "Pacifico": "https://fonts.gstatic.com/s/pacifico/v22/FwZY7-Qmy14u9lezJ96A4sijpFu_.ttf",
-    "Dancing Script": "https://fonts.gstatic.com/s/dancingscript/v25/If2cXTr6YS-zF4S-kcSWSVi_sxjsohD9F50Ruu7BMSoHTeB9ptDqpw.ttf",
-    "Great Vibes": "https://fonts.gstatic.com/s/greatvibes/v19/RWmMoKWR9v4ksMfaWd_JN-XCg6UKDXlq.ttf",
-    "Satisfy": "https://fonts.gstatic.com/s/satisfy/v21/rP2Hp2yn6lkG50LoOZSCHBeHFl0.ttf",
-  };
-  return fontUrls[fontName];
+// Heavier weights read better as outlines, so aim for 700.
+function googleFontUrl(label) {
+  const meta = googleFonts.get(label);
+  if (!meta) return null;
+  const weight = meta.weights.reduce((best, w) => (Math.abs(w - 700) < Math.abs(best - 700) ? w : best));
+  return fontsourceUrl(meta.id, weight);
 }
+
+async function setFont(label) {
+  const req = ++fontRequest;
+  try {
+    let font = fontCache.get(label);
+    if (!font) {
+      setStatus(`LOADING ${label.toUpperCase()}…`);
+      if (!fontSources.has(label)) {
+        await ensureGoogleList(); // e.g. a shared link naming a Google font
+        if (googleFonts.has(label) && !addedGoogle.has(label)) {
+          addedGoogle.add(label);
+          rebuildFontSelect();
+        }
+      }
+      font = await loadFontAsync(fontSources.get(label) || googleFontUrl(label));
+      fontCache.set(label, font);
+    }
+    if (req !== fontRequest) return; // a newer selection superseded this one
+    currentFont = font;
+    setStatus("");
+    generatePoints();
+  } catch (err) {
+    if (req === fontRequest) setStatus(`COULDN'T LOAD ${label.toUpperCase()}`, 4000);
+  }
+}
+
+function loadUploadedFont(file) {
+  const label = `${file.name.replace(/\.[^.]+$/, "")} (upload)`;
+  if (fontCache.has(label)) URL.revokeObjectURL(fontSources.get(label));
+  fontCache.delete(label);
+  fontSources.set(label, URL.createObjectURL(file));
+  params.fontFamily = label;
+  rebuildFontSelect();
+  setFont(label);
+}
+
+// ---------- Geometry ----------
 
 function generatePoints() {
-  // Changing custom text to outlines for manipulation. sampleFactor = resolution
-  aArray = currentFont.textToPoints(params.text, 0, 0, params.fontSize, {
-    sampleFactor: params.sampleFactor,
+  if (!currentFont) return;
+  const fs = params.fontSize;
+  const lineH = fs * LINE_HEIGHT;
+  const pts = [];
+  let top = Infinity;
+  let bottom = -Infinity;
+
+  params.text.split("\n").forEach((line, i) => {
+    if (!line.trim()) return;
+    const b = currentFont.textBounds(line, 0, 0, fs);
+    const dx = -(b.x + b.w / 2); // center each line horizontally
+    const dy = i * lineH;
+    for (const p of currentFont.textToPoints(line, 0, 0, fs, {
+      sampleFactor: params.sampleFactor,
+    })) {
+      pts.push({ x: p.x + dx, y: p.y + dy });
+    }
+    top = Math.min(top, b.y + dy);
+    bottom = Math.max(bottom, b.y + b.h + dy);
   });
 
-  // Center the letter
-  centerLetter(currentFont);
-}
-
-function centerLetter(font) {
-  // Calculate the bounding box of the letter
-  let bounds = font.textBounds(params.text, 0, 0, params.fontSize);
-  // Calculate the center position
-  let centerX = (width - bounds.w) / 2;
-  let centerY = (height + bounds.h) / 2;
-  // Translate the letter points to the center position
-  for (let i = 0; i < aArray.length; i++) {
-    aArray[i].x += centerX;
-    aArray[i].y += centerY;
+  // Center the whole block vertically around (0, 0)
+  const midY = (top + bottom) / 2;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, maxR = 0;
+  for (const p of pts) {
+    p.y -= midY;
+    minX = Math.min(minX, p.x);
+    maxX = Math.max(maxX, p.x);
+    minY = Math.min(minY, p.y);
+    maxY = Math.max(maxY, p.y);
+    maxR = Math.max(maxR, Math.hypot(p.x, p.y));
   }
+  pointBounds = { minX, maxX, minY, maxY, maxR };
+  aArray = pts;
 }
 
-function drawStrokePattern(x, y, w, h) {
-  // Map corner rounding from 1-10 to 0-50 pixels
-  let cornerRadius = map(params.cornerRounding, 1, 10, 0, 50);
+// ---------- Drawing ----------
 
+// Dotted mode used to draw one ellipse per dot per point. Now a 20x20 dot tile is
+// rendered once and each rectangle is a single pattern fill.
+function getDotPattern() {
+  const dpr = pixelDensity();
+  const key = [params.shapeColor, params.strokeColor, params.strokeWeight, dpr].join("|");
+  if (key !== dotPatternKey) {
+    const size = 20;
+    const tile = document.createElement("canvas");
+    tile.width = tile.height = size * dpr;
+    const g = tile.getContext("2d");
+    g.scale(dpr, dpr);
+    g.fillStyle = params.shapeColor;
+    g.strokeStyle = params.strokeColor;
+    g.lineWidth = params.strokeWeight;
+    for (const [x, y] of [[0, 0], [size, 0], [0, size], [size, size]]) {
+      g.beginPath();
+      g.arc(x, y, 2.5, 0, TWO_PI);
+      g.fill();
+      g.stroke();
+    }
+    dotPattern = drawingContext.createPattern(tile, "repeat");
+    dotPattern.setTransform(new DOMMatrix().scale(1 / dpr));
+    dotPatternKey = key;
+  }
+  return dotPattern;
+}
+
+function drawStrokePattern(x, y, w, h, cornerRadius) {
   // Normalize rectangle to have positive dimensions
-  let normX = w >= 0 ? x : x + w;
-  let normY = h >= 0 ? y : y + h;
-  let normW = abs(w);
-  let normH = abs(h);
+  const normX = w >= 0 ? x : x + w;
+  const normY = h >= 0 ? y : y + h;
 
   // Adjust for stroke so it doesn't extend beyond bounds
-  let sw = params.strokeWeight;
-  let adjustedX = normX + sw/2;
-  let adjustedY = normY + sw/2;
-  let adjustedW = normW - sw;
-  let adjustedH = normH - sw;
+  const sw = params.strokeWeight;
+  const adjustedX = normX + sw / 2;
+  const adjustedY = normY + sw / 2;
+  const adjustedW = abs(w) - sw;
+  const adjustedH = abs(h) - sw;
 
   switch (params.strokeType) {
     case "solid":
       rect(adjustedX, adjustedY, adjustedW, adjustedH, cornerRadius);
       break;
 
-    case "dotted":
-      // Draw dotted pattern
-      let dotSize = 5;
-      let dotSpacing = 20;
+    case "dotted": {
+      if (adjustedW <= 0 || adjustedH <= 0) break;
+      const spacing = 20;
+      const margin = 2.5 + sw / 2; // dot radius + half its stroke
+      const lastX = (Math.ceil(adjustedW / spacing) - 1) * spacing;
+      const lastY = (Math.ceil(adjustedH / spacing) - 1) * spacing;
+      const ctx = drawingContext;
+      ctx.save();
+      ctx.translate(adjustedX, adjustedY);
+      ctx.fillStyle = getDotPattern();
+      ctx.fillRect(-margin, -margin, lastX + 2 * margin, lastY + 2 * margin);
+      ctx.restore();
+      break;
+    }
 
-      // Calculate the starting and ending coordinates based on the sign of w and h
-      let dotStartX = adjustedW >= 0 ? adjustedX : adjustedX + adjustedW;
-      let dotStartY = adjustedH >= 0 ? adjustedY : adjustedY + adjustedH;
-      let dotEndX = adjustedW >= 0 ? adjustedX + adjustedW : adjustedX;
-      let dotEndY = adjustedH >= 0 ? adjustedY + adjustedH : adjustedY;
-
-      for (let dotX = dotStartX; dotX < dotEndX; dotX += dotSpacing) {
-        for (let dotY = dotStartY; dotY < dotEndY; dotY += dotSpacing) {
-          ellipse(dotX, dotY, dotSize, dotSize);
-        }
+    case "dashed": {
+      const dashLength = 10;
+      const dashSpacing = 5;
+      const endX = adjustedX + adjustedW;
+      for (let dashX = adjustedX; dashX < endX; dashX += dashLength + dashSpacing) {
+        rect(dashX, adjustedY, Math.min(dashLength, endX - dashX), adjustedH, cornerRadius);
       }
       break;
-
-    case "dashed":
-      // Draw dashed pattern
-      let dashLength = 10;
-      let dashSpacing = 5;
-      let startX = adjustedX;
-      let endX = adjustedX + adjustedW;
-      let dashX = startX;
-
-      if (adjustedW < 0) {
-        startX = adjustedX + adjustedW;
-        endX = adjustedX;
-        dashX = startX;
-      }
-
-      while (dashX < endX) {
-        let dashWidth = Math.min(dashLength, endX - dashX);
-        rect(dashX, adjustedY, dashWidth, adjustedH, cornerRadius);
-        dashX += dashLength + dashSpacing;
-      }
-      break;
+    }
   }
 }
 
 function draw() {
+  if (capturing) return; // the loop exporter is driving the canvas
+  renderFrame(
+    held ? held.frame : frameCount,
+    held ? held.mx : pointer.x,
+    held ? held.my : pointer.y
+  );
+}
+
+function renderFrame(frame, mx, my) {
   background(params.bgColor);
 
-  // Create circular sampling for seamless loop
-  let loopProgress = (frameCount % params.loopDuration) / params.loopDuration;
-  let noiseTimeX = cos(loopProgress * TWO_PI) * 2;
-  let noiseTimeY = sin(loopProgress * TWO_PI) * 2;
+  const cx = width / 2;
+  const cy = height / 2;
+  const cornerRadius = map(params.cornerRounding, 1, 10, 0, 50);
+  const t = (frame % params.loopDuration) / params.loopDuration; // 0..1 across one loop
+  const theta = t * TWO_PI * params.motionSpeed; // wave / autopilot angle (loops cleanly)
+
+  // Rectangle size: mouse offset from center, or a Lissajous path in autopilot
+  let rectWidth = mx - cx;
+  let rectHeight = my - cy;
+  if (params.autoPilot) {
+    rectWidth = width * 0.3 * cos(theta);
+    rectHeight = height * 0.3 * sin(theta * (1 + 1 / params.motionSpeed));
+  }
+
+  stroke(params.strokeColor);
+  strokeWeight(params.strokeWeight);
+  strokeCap(params.strokeCap);
+  fill(params.shapeColor);
+
+  // Displacement noise: z oscillates over loopDuration frames. Skipped when Strength is 0.
+  const displace = params.Strength > 0;
+  const noiseTime = cos(t * TWO_PI) * 2;
+
+  // Per-point fill gradient (solid / dashed / shapes; dotted keeps its own tile colors)
+  const gradient = params.gradientMode !== "none";
+  let c1, c2;
+  if (gradient) {
+    c1 = color(params.shapeColor).levels;
+    c2 = color(params.shapeColor2).levels;
+  }
+  const bb = pointBounds;
 
   for (let i = 0; i < aArray.length; i++) {
-    let point = aArray[i];
+    const lx = aArray[i].x;
+    const ly = aArray[i].y;
+    const px = lx + cx;
+    const py = ly + cy;
 
-    // Calculate the displacement based on Perlin noise with circular sampling
-    let noiseValue = noise(
-      point.x * params.Scale,
-      point.y * params.Scale,
-      noiseTimeX,
-      noiseTimeY
-    );
-    let angle = noiseValue * TWO_PI;
-    let displacement = p5.Vector.fromAngle(angle).mult(params.Strength);
+    let dx = 0;
+    let dy = 0;
+    if (displace) {
+      const angle = noise(px * params.Scale, py * params.Scale, noiseTime) * TWO_PI;
+      dx = cos(angle) * params.Strength;
+      dy = sin(angle) * params.Strength;
+    }
 
-    // Calculate the width and height of the rectangle based on the mouse position
-    let rectWidth = mouseX - width / 2;
-    let rectHeight = mouseY - height / 2;
+    // Wave: a size ripple traveling across the letters
+    const m = params.wave > 0 ? 1 + params.wave * 0.6 * sin(theta + (px / width) * TWO_PI * 2) : 1;
+    const w = rectWidth * m;
+    const h = rectHeight * m;
 
-    // Calculate the position of the rectangle based on the center of the shape and displacement
-    let rectX = point.x - rectWidth / 2 + displacement.x;
-    let rectY = point.y - rectHeight / 2 + displacement.y;
+    if (gradient) {
+      let k;
+      if (params.gradientMode === "horizontal") k = (lx - bb.minX) / (bb.maxX - bb.minX || 1);
+      else if (params.gradientMode === "vertical") k = (ly - bb.minY) / (bb.maxY - bb.minY || 1);
+      else k = Math.hypot(lx, ly) / (bb.maxR || 1);
+      fill(
+        c1[0] + (c2[0] - c1[0]) * k,
+        c1[1] + (c2[1] - c1[1]) * k,
+        c1[2] + (c2[2] - c1[2]) * k
+      );
+    }
 
-    stroke(params.strokeColor);
-    strokeWeight(params.strokeWeight);
-    strokeCap(params.strokeCap);
-    fill(params.shapeColor);
-
-    drawStrokePattern(rectX, rectY, rectWidth, rectHeight);
-
-    fill(255); // Set the text color to white
-    textSize(10);
-    textAlign(LEFT, BOTTOM);
-    text("TRIPLE CLICK TO SAVE", 10, height - 10);
+    const x = px + dx; // center of the shape
+    const y = py + dy;
+    if (params.shape === "ellipse") {
+      ellipse(x, y, abs(w), abs(h));
+    } else if (params.shape === "triangle") {
+      triangle(x, y - h / 2, x - w / 2, y + h / 2, x + w / 2, y + h / 2);
+    } else {
+      drawStrokePattern(x - w / 2, y - h / 2, w, h, cornerRadius);
+    }
   }
 }
 
-function resetToDefault() {
-  // Reset all parameters to their default values
-  params.text = "a/";
-  params.fontSize = 350;
-  params.sampleFactor = 0.25;
-  params.strokeColor = "#000000";
-  params.shapeColor = "#FFFFFF";
-  params.bgColor = "#4830DA";
-  params.strokeWeight = 1;
-  params.strokeCap = "round";
-  params.fontFamily = "Bebas Neue";
-  params.Scale = 0.000;
-  params.Strength = 0;
-  params.strokeType = "solid";
-  params.cornerRounding = 1;
-  params.loopDuration = 1800;
+// ---------- Save ----------
 
-  // Update the Tweakpane inputs with the default values
+const isAnimated = () => params.Strength > 0 || params.autoPilot || params.wave > 0;
+
+function saveArtwork() {
+  // A held look is frozen, so it saves as a still; anything moving saves as a looping GIF.
+  if (held || !isAnimated()) saveCanvas("GlyphArc", "jpg");
+  else saveLoopGif();
+}
+
+async function saveLoopGif() {
+  if (capturing) return;
+  capturing = true;
+  try {
+    setStatus("PREPARING LOOP…");
+    const { GIFEncoder, quantize, applyPalette } = await import(GIFENC_URL);
+
+    const scale = Math.min(1, GIF_MAX_WIDTH / width);
+    const w = Math.round(width * scale);
+    const h = Math.round(height * scale);
+    const frames = Math.min(params.loopDuration, GIF_MAX_FRAMES);
+    const delay = Math.max(20, Math.round(((params.loopDuration / 60) * 1000) / frames));
+
+    const off = document.createElement("canvas");
+    off.width = w;
+    off.height = h;
+    const octx = off.getContext("2d", { willReadFrequently: true });
+    const gif = GIFEncoder();
+    const mx = pointer.x;
+    const my = pointer.y;
+
+    for (let i = 0; i < frames; i++) {
+      renderFrame(Math.round((i * params.loopDuration) / frames), mx, my);
+      octx.drawImage(cnv.elt, 0, 0, w, h);
+      const { data } = octx.getImageData(0, 0, w, h);
+      const palette = quantize(data, 256);
+      gif.writeFrame(applyPalette(data, palette), w, h, { palette, delay });
+      if (i % 4 === 0) {
+        setStatus(`SAVING LOOP ${Math.round((i / frames) * 100)}%`);
+        await new Promise((r) => setTimeout(r)); // let the hint repaint
+      }
+    }
+    gif.finish();
+
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([gif.bytes()], { type: "image/gif" }));
+    a.download = "GlyphArc.gif";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    setStatus("");
+  } catch (err) {
+    console.error(err);
+    setStatus("LOOP SAVE FAILED", 4000);
+  } finally {
+    capturing = false;
+  }
+}
+
+// ---------- Lab: randomize + shareable links ----------
+
+const rand = (a, b) => a + Math.random() * (b - a);
+const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+
+function hslHex(h, s, l) {
+  s /= 100;
+  l /= 100;
+  const f = (n) => {
+    const k = (n + h / 30) % 12;
+    const c = l - s * Math.min(l, 1 - l) * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return Math.round(c * 255).toString(16).padStart(2, "0");
+  };
+  return `#${f(0)}${f(8)}${f(4)}`;
+}
+
+function randomize() {
+  const h = rand(0, 360);
+  const prevSample = params.sampleFactor;
+  Object.assign(params, {
+    bgColor: hslHex(h, rand(55, 90), rand(20, 50)),
+    shapeColor: hslHex((h + rand(150, 210)) % 360, rand(40, 90), rand(65, 90)),
+    shapeColor2: hslHex((h + rand(30, 330)) % 360, rand(60, 95), rand(50, 75)),
+    strokeColor: pick(["#000000", "#ffffff", hslHex(h, 80, 10)]),
+    strokeWeight: Math.round(rand(0.5, 2.5) * 10) / 10,
+    strokeType: pick(["solid", "solid", "dashed", "dotted"]),
+    cornerRounding: Math.round(rand(1, 10)),
+    shape: pick(["rect", "rect", "ellipse", "triangle"]),
+    gradientMode: pick(["none", "horizontal", "vertical", "radial"]),
+    sampleFactor: Math.round(rand(0.1, 0.5) * 100) / 100,
+    Scale: Math.round(rand(0.005, 0.05) * 1000) / 1000,
+    Strength: pick([0, Math.round(rand(10, 80))]),
+    wave: pick([0, Math.round(rand(0.2, 0.8) * 100) / 100]),
+    seed: Math.round(rand(1, 999)),
+  });
+  noiseSeed(params.seed);
   pane.refresh();
+  if (params.sampleFactor !== prevSample) generatePoints(); // the font itself is left alone
+}
 
-  // Update the letter with the default parameters
-  updateLetter();
+function loadFromHash() {
+  try {
+    const saved = JSON.parse(decodeURIComponent(location.hash.slice(1)));
+    for (const key of Object.keys(DEFAULTS)) {
+      if (typeof saved[key] === typeof DEFAULTS[key]) {
+        params[key] = key === "text" ? sanitizeText(saved[key]) : saved[key];
+      }
+    }
+  } catch (err) {
+    // no (or unreadable) shared settings
+  }
+  // Uploaded fonts can't travel in a link. Anything else is resolved by name once the list loads.
+  if (params.fontFamily.includes("(upload)")) params.fontFamily = DEFAULTS.fontFamily;
+}
+
+function sanitizeText(s) {
+  return s
+    .replace(/\r/g, "")
+    .split("\n")
+    .slice(0, MAX_LINES)
+    .map((l) => l.slice(0, MAX_CHARS))
+    .join("\n");
+}
+
+function copyLink() {
+  const hash = "#" + encodeURIComponent(JSON.stringify(params));
+  history.replaceState(null, "", hash);
+  navigator.clipboard
+    .writeText(location.href)
+    .then(() => setStatus("LINK COPIED", 2500))
+    .catch(() => setStatus("COPY FAILED — URL UPDATED, COPY IT FROM THE ADDRESS BAR", 4000));
+}
+
+function resetToDefault() {
+  Object.assign(params, DEFAULTS);
+  noiseSeed(params.seed);
+  setTextAreaValue(params.text);
+  releaseHold();
+  pane.refresh();
+  syncFontSelect();
+  setFont(params.fontFamily);
 }
 
 function windowResized() {
   resizeCanvas(windowWidth, windowHeight);
-}
-
-function mousePressed() {
-  clickCount++;
-
-  // Clear existing timer
-  clearTimeout(clickTimer);
-
-  // Set new timer - if no click within 400ms, reset count
-  clickTimer = setTimeout(() => {
-    clickCount = 0;
-  }, 400);
-
-  // If triple click detected, save canvas
-  if (clickCount === 3) {
-    image(cg, windowWidth, windowHeight);
-    saveCanvas("GlyphArc.jpg");
-    clickCount = 0;
-  }
 }
