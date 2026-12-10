@@ -2,7 +2,7 @@ const MAX_LINES = 5;
 const MAX_CHARS = 12; // per line
 const LINE_HEIGHT = 1; // multiple of fontSize
 const GIFENC_URL = "https://cdn.jsdelivr.net/npm/gifenc@1.0.3/dist/gifenc.esm.js";
-const GIF_MAX_WIDTH = 640;
+const GIF_MAX_WIDTH = 1200;
 const GIF_MAX_FRAMES = 180;
 
 // Built-in fonts: Fontsource mirrors of Google Fonts on jsDelivr (TTF, CORS-enabled).
@@ -65,7 +65,7 @@ let googleDatalist;
 let currentFont;
 let fontRequest = 0; // id of the latest font request; older loads are ignored
 const fontCache = new Map(); // label -> p5.Font
-let held = null; // { mx, my, frame } while a look is held
+let held = null; // { mx, my } while the rectangle size is held (motion keeps looping)
 let pointer = { x: 0, y: 0 }; // last mouse position over the canvas
 let capturing = false;
 let hintEl;
@@ -172,10 +172,17 @@ function setup() {
     ["Copy Link", copyLink],
   ]);
 
-  addButtonRow(pane.element.querySelector(".tp-rotv_c") || pane.element, [
+  const rootEl = pane.element.querySelector(".tp-rotv_c") || pane.element;
+  addButtonRow(rootEl, [
     ["Reset to Default", resetToDefault],
-    ["Save", saveArtwork],
+    ["Save", () => (saveRow.style.display = saveRow.style.display === "none" ? "" : "none")],
   ]);
+  // Save opens a JPG / GIF choice
+  const saveRow = addButtonRow(rootEl, [
+    ["Save JPG", () => saveArtwork("jpg")],
+    ["Save GIF", () => saveArtwork("gif")],
+  ]);
+  saveRow.style.display = "none";
 
   // Rectangle size follows the last mouse position over the canvas, so moving the
   // mouse to the panel doesn't distort the look (or a Save).
@@ -185,7 +192,7 @@ function setup() {
   // Hold: double click the canvas to freeze the current look, Esc to release.
   window.addEventListener("dblclick", (e) => {
     if (e.target !== cnv.elt) return;
-    held = { mx: pointer.x, my: pointer.y, frame: frameCount };
+    held = { mx: pointer.x, my: pointer.y };
     updateHint();
   });
   window.addEventListener("keydown", (e) => {
@@ -384,6 +391,7 @@ function addButtonRow(container, buttons) {
     row.appendChild(b);
   }
   container.appendChild(row);
+  return row;
 }
 
 function updateHint() {
@@ -677,7 +685,7 @@ function roundedTriangle(x1, y1, x2, y2, x3, y3, r) {
 function draw() {
   if (capturing) return; // the loop exporter is driving the canvas
   renderFrame(
-    held ? held.frame : frameCount,
+    frameCount,
     held ? held.mx : pointer.x,
     held ? held.my : pointer.y
   );
@@ -786,10 +794,13 @@ function renderFrame(frame, mx, my) {
 
 const isAnimated = () => params.Strength > 0 || params.autoPilot || params.wave > 0;
 
-function saveArtwork() {
-  // A held look is frozen, so it saves as a still; anything moving saves as a looping GIF.
-  if (held || !isAnimated()) saveCanvas("GlyphArc", "jpg");
-  else saveLoopGif();
+function saveArtwork(format) {
+  // JPG is the current frame; GIF is one seamless loop (a hold only freezes the rectangle size).
+  document.querySelectorAll(".ga-btn-row").forEach((row) => {
+    if (row.textContent.startsWith("Save JPG")) row.style.display = "none";
+  });
+  if (format === "gif" && isAnimated()) saveLoopGif();
+  else saveCanvas("GlyphArc", "jpg");
 }
 
 async function saveLoopGif() {
@@ -809,9 +820,10 @@ async function saveLoopGif() {
     off.width = w;
     off.height = h;
     const octx = off.getContext("2d", { willReadFrequently: true });
+    octx.imageSmoothingQuality = "high";
     const gif = GIFEncoder();
-    const mx = pointer.x;
-    const my = pointer.y;
+    const mx = held ? held.mx : pointer.x;
+    const my = held ? held.my : pointer.y;
 
     for (let i = 0; i < frames; i++) {
       renderFrame(Math.round((i * params.loopDuration) / frames), mx, my);
