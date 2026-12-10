@@ -37,6 +37,7 @@ const DEFAULTS = {
   Strength: 0,
   strokeType: "solid",
   cornerRounding: 1,
+  cap: "open",
   loopDuration: 1800,
   // Lab (experimental)
   shape: "rect",
@@ -122,6 +123,10 @@ function setup() {
     min: 1,
     max: 10,
     step: 1,
+  });
+  strokeFolder.addBinding(params, "cap", {
+    label: "Cap",
+    options: { Open: "open", Closed: "closed" },
   });
 
   // --- Displacement ---
@@ -488,11 +493,13 @@ function generatePoints() {
     const b = currentFont.textBounds(line, 0, 0, fs);
     const dx = -(b.x + b.w / 2); // center each line horizontally
     const dy = i * lineH;
-    for (const p of currentFont.textToPoints(line, 0, 0, fs, {
+    // textToPoints flattens every contour into one list. Mark each contour's last point
+    // (used by Cap: Closed) so the cap lands exactly at the end of a contour.
+    const linePts = currentFont.textToPoints(line, 0, 0, fs, {
       sampleFactor: params.sampleFactor,
-    })) {
-      pts.push({ x: p.x + dx, y: p.y + dy });
-    }
+    });
+    const isLast = contourEnds(line, linePts);
+    linePts.forEach((p, k) => pts.push({ x: p.x + dx, y: p.y + dy, last: isLast[k] }));
     top = Math.min(top, b.y + dy);
     bottom = Math.max(bottom, b.y + b.h + dy);
   });
@@ -510,6 +517,55 @@ function generatePoints() {
   }
   pointBounds = { minX, maxX, minY, maxY, maxR };
   aArray = pts;
+}
+
+// Which of textToPoints' points end a contour. p5 samples every contour starting exactly
+// at its path's first point, so those start positions (read from the font's own glyph
+// paths) tell us where one contour stops and the next begins. If anything doesn't line up,
+// fall back to treating only big jumps between points as contour breaks.
+function contourEnds(line, linePts) {
+  const ends = new Array(linePts.length).fill(false);
+  if (!linePts.length) return ends;
+  const spacing = 1 / params.sampleFactor;
+  const jumpEnds = () => {
+    for (let k = 0; k < linePts.length; k++) {
+      ends[k] =
+        k === linePts.length - 1 ||
+        Math.hypot(linePts[k + 1].x - linePts[k].x, linePts[k + 1].y - linePts[k].y) > 1.1 * spacing;
+    }
+    return ends;
+  };
+  try {
+    const text = line.replace(/\t/g, "  "); // same preprocessing as p5
+    const glyphs = currentFont._getGlyphs(text);
+    const scale = params.fontSize / currentFont.font.unitsPerEm;
+    const starts = [];
+    let x = 0;
+    glyphs.forEach((g, i) => {
+      const blank = (g.name && g.name === "space") || (text.length === glyphs.length && text[i] === " ");
+      if (!blank) {
+        for (const c of g.getPath(x, 0, params.fontSize).commands) {
+          if (c.type === "M") starts.push([c.x, c.y]);
+        }
+      }
+      x += g.advanceWidth * scale;
+    });
+    const startIdx = [];
+    let k = 0;
+    for (const [sx, sy] of starts) {
+      while (k < linePts.length && Math.hypot(linePts[k].x - sx, linePts[k].y - sy) > 0.5) k++;
+      if (k >= linePts.length) return jumpEnds();
+      startIdx.push(k++);
+    }
+    if (!startIdx.length || startIdx[0] !== 0) return jumpEnds();
+    startIdx.forEach((st, n) => {
+      const next = n + 1 < startIdx.length ? startIdx[n + 1] : linePts.length;
+      ends[next - 1] = true;
+    });
+    return ends;
+  } catch (err) {
+    return jumpEnds();
+  }
 }
 
 // ---------- Drawing ----------
@@ -585,6 +641,39 @@ function drawStrokePattern(x, y, w, h, cornerRadius) {
   }
 }
 
+// Triangle with rounded corners, matching the rectangle's Corner setting.
+function roundedTriangle(x1, y1, x2, y2, x3, y3, r) {
+  if (r <= 0) return triangle(x1, y1, x2, y2, x3, y3);
+  const v = [[x1, y1], [x2, y2], [x3, y3]];
+  const corner = (i) => {
+    const [px, py] = v[(i + 2) % 3];
+    const [cx, cy] = v[i];
+    const [nx, ny] = v[(i + 1) % 3];
+    const l1 = Math.hypot(px - cx, py - cy);
+    const l2 = Math.hypot(nx - cx, ny - cy);
+    if (!l1 || !l2) return null;
+    const dot = ((px - cx) * (nx - cx) + (py - cy) * (ny - cy)) / (l1 * l2);
+    const tn = Math.tan(Math.acos(Math.max(-1, Math.min(1, dot))) / 2);
+    if (tn < 1e-6) return null;
+    // Largest radius whose tangent points stay within half of each adjacent edge
+    return { cx, cy, rr: Math.min(r, (Math.min(l1, l2) / 2) * tn) };
+  };
+  const cs = [corner(0), corner(1), corner(2)];
+  if (cs.some((c) => !c)) return triangle(x1, y1, x2, y2, x3, y3);
+  // Start at the midpoint of edge 0-1; tangent points never pass an edge's midpoint
+  const ctx = drawingContext;
+  ctx.beginPath();
+  ctx.moveTo((x1 + x2) / 2, (y1 + y2) / 2);
+  for (let i = 1; i <= 3; i++) {
+    const c = cs[i % 3];
+    const nxt = v[(i + 1) % 3];
+    ctx.arcTo(c.cx, c.cy, nxt[0], nxt[1], c.rr);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
 function draw() {
   if (capturing) return; // the loop exporter is driving the canvas
   renderFrame(
@@ -629,7 +718,8 @@ function renderFrame(frame, mx, my) {
   }
   const bb = pointBounds;
 
-  for (let i = 0; i < aArray.length; i++) {
+  // Draws the shape at point i. inset shrinks it by that many px on every side.
+  const drawAt = (i, inset) => {
     const lx = aArray[i].x;
     const ly = aArray[i].y;
     const px = lx + cx;
@@ -645,8 +735,15 @@ function renderFrame(frame, mx, my) {
 
     // Wave: a size ripple traveling across the letters
     const m = params.wave > 0 ? 1 + params.wave * 0.6 * sin(theta + (px / width) * TWO_PI * 2) : 1;
-    const w = rectWidth * m;
-    const h = rectHeight * m;
+    let w = rectWidth * m;
+    let h = rectHeight * m;
+    if (inset > 0) {
+      const iw = abs(w) - 2 * inset;
+      const ih = abs(h) - 2 * inset;
+      if (iw <= 0 || ih <= 0) return false;
+      w = Math.sign(w) * iw;
+      h = Math.sign(h) * ih;
+    }
 
     if (gradient) {
       let k;
@@ -665,9 +762,22 @@ function renderFrame(frame, mx, my) {
     if (params.shape === "ellipse") {
       ellipse(x, y, abs(w), abs(h));
     } else if (params.shape === "triangle") {
-      triangle(x, y - h / 2, x - w / 2, y + h / 2, x + w / 2, y + h / 2);
+      roundedTriangle(x, y - h / 2, x - w / 2, y + h / 2, x + w / 2, y + h / 2, cornerRadius);
     } else {
       drawStrokePattern(x - w / 2, y - h / 2, w, h, cornerRadius);
+    }
+  };
+
+  // Cap: Closed fills each contour's final shape with nested copies of itself, spaced like
+  // the ribbon's own lines, so the end face has the same texture instead of staying blank.
+  // Cap spacing matches the ribbon lines, widened only when a huge shape would need
+  // more than ~300 nested copies per end.
+  const step = Math.max(1 / params.sampleFactor, Math.max(abs(rectWidth), abs(rectHeight)) / 600);
+  for (let i = 0; i < aArray.length; i++) {
+    drawAt(i, 0);
+    if (params.cap === "closed" && aArray[i].last) {
+      // Nest inward until the shape (with this point's wave scaling) has no room left
+      for (let inset = step; drawAt(i, inset) !== false; inset += step);
     }
   }
 }
