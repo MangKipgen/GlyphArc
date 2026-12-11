@@ -1,9 +1,6 @@
 const MAX_LINES = 5;
 const MAX_CHARS = 12; // per line
 const LINE_HEIGHT = 1; // multiple of fontSize
-const GIFENC_URL = "https://cdn.jsdelivr.net/npm/gifenc@1.0.3/dist/gifenc.esm.js";
-const GIF_MAX_WIDTH = 1200;
-const GIF_MAX_FRAMES = 180;
 
 // Built-in fonts: Fontsource mirrors of Google Fonts on jsDelivr (TTF, CORS-enabled).
 // textToPoints needs the actual font file, not just a CSS @font-face.
@@ -68,6 +65,7 @@ const fontCache = new Map(); // label -> p5.Font
 let held = null; // { mx, my } while the rectangle size is held (motion keeps looping)
 let pointer = { x: 0, y: 0 }; // last mouse position over the canvas
 let capturing = false;
+let animBtn = null; // Save Animation button, disabled while nothing is animating
 let hintEl;
 let statusMsg = "";
 let statusTimer;
@@ -177,12 +175,13 @@ function setup() {
     ["Reset to Default", resetToDefault],
     ["Save", () => (saveRow.style.display = saveRow.style.display === "none" ? "" : "none")],
   ]);
-  // Save opens a JPG / GIF choice
+  // Save opens an image / animation choice
   const saveRow = addButtonRow(rootEl, [
-    ["Save JPG", () => saveArtwork("jpg")],
-    ["Save GIF", () => saveArtwork("gif")],
+    ["Save Image", () => saveArtwork("image")],
+    ["Save Animation", () => saveArtwork("animation")],
   ]);
   saveRow.style.display = "none";
+  animBtn = saveRow.lastChild;
 
   // Rectangle size follows the last mouse position over the canvas, so moving the
   // mouse to the panel doesn't distort the look (or a Save).
@@ -684,6 +683,7 @@ function roundedTriangle(x1, y1, x2, y2, x3, y3, r) {
 
 function draw() {
   if (capturing) return; // the loop exporter is driving the canvas
+  if (animBtn && animBtn.disabled === isAnimated()) animBtn.disabled = !isAnimated();
   renderFrame(
     frameCount,
     held ? held.mx : pointer.x,
@@ -795,58 +795,58 @@ function renderFrame(frame, mx, my) {
 const isAnimated = () => params.Strength > 0 || params.autoPilot || params.wave > 0;
 
 function saveArtwork(format) {
-  // JPG is the current frame; GIF is one seamless loop (a hold only freezes the rectangle size).
+  // Image is the current frame as a JPG; animation is one seamless loop as a video (a hold only freezes the rectangle size).
   document.querySelectorAll(".ga-btn-row").forEach((row) => {
-    if (row.textContent.startsWith("Save JPG")) row.style.display = "none";
+    if (row.textContent.startsWith("Save Image")) row.style.display = "none";
   });
-  if (format === "gif" && isAnimated()) saveLoopGif();
+  if (format === "animation" && isAnimated()) saveLoopVideo();
   else saveCanvas("GlyphArc", "jpg");
 }
 
-async function saveLoopGif() {
+// Full-resolution loop as MP4 (WebM where MP4 isn't supported). Plays the loop once in real time.
+async function saveLoopVideo() {
   if (capturing) return;
+  const mime = [
+    "video/mp4;codecs=avc1",
+    "video/mp4",
+    "video/webm;codecs=vp9",
+    "video/webm",
+  ].find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m));
+  if (!mime) return setStatus("VIDEO NOT SUPPORTED IN THIS BROWSER", 4000);
   capturing = true;
   try {
-    setStatus("PREPARING LOOP…");
-    const { GIFEncoder, quantize, applyPalette } = await import(GIFENC_URL);
-
-    const scale = Math.min(1, GIF_MAX_WIDTH / width);
-    const w = Math.round(width * scale);
-    const h = Math.round(height * scale);
-    const frames = Math.min(params.loopDuration, GIF_MAX_FRAMES);
-    const delay = Math.max(20, Math.round(((params.loopDuration / 60) * 1000) / frames));
-
-    const off = document.createElement("canvas");
-    off.width = w;
-    off.height = h;
-    const octx = off.getContext("2d", { willReadFrequently: true });
-    octx.imageSmoothingQuality = "high";
-    const gif = GIFEncoder();
     const mx = held ? held.mx : pointer.x;
     const my = held ? held.my : pointer.y;
+    const chunks = [];
+    const rec = new MediaRecorder(cnv.elt.captureStream(60), {
+      mimeType: mime,
+      videoBitsPerSecond: 20e6,
+    });
+    rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+    const stopped = new Promise((res) => (rec.onstop = res));
+    rec.start();
 
-    for (let i = 0; i < frames; i++) {
-      renderFrame(Math.round((i * params.loopDuration) / frames), mx, my);
-      octx.drawImage(cnv.elt, 0, 0, w, h);
-      const { data } = octx.getImageData(0, 0, w, h);
-      const palette = quantize(data, 256);
-      gif.writeFrame(applyPalette(data, palette), w, h, { palette, delay });
-      if (i % 4 === 0) {
-        setStatus(`SAVING LOOP ${Math.round((i / frames) * 100)}%`);
-        await new Promise((r) => setTimeout(r)); // let the hint repaint
-      }
+    const start = performance.now();
+    let frame = 0;
+    while (frame < params.loopDuration) {
+      renderFrame(frame, mx, my);
+      setStatus(`RECORDING LOOP ${Math.round((frame / params.loopDuration) * 100)}%`);
+      await new Promise((r) => requestAnimationFrame(r));
+      frame = Math.floor(((performance.now() - start) / 1000) * 60); // 60 fps timeline
     }
-    gif.finish();
+    rec.stop();
+    await stopped;
 
+    const ext = mime.startsWith("video/mp4") ? "mp4" : "webm";
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([gif.bytes()], { type: "image/gif" }));
-    a.download = "GlyphArc.gif";
+    a.href = URL.createObjectURL(new Blob(chunks, { type: mime }));
+    a.download = `GlyphArc.${ext}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10000);
     setStatus("");
   } catch (err) {
     console.error(err);
-    setStatus("LOOP SAVE FAILED", 4000);
+    setStatus("VIDEO SAVE FAILED", 4000);
   } finally {
     capturing = false;
   }

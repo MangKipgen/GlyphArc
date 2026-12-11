@@ -119,3 +119,9 @@ canvas {
 .ga-font-row input[type="text"]:focus {
   outline: none;
 }
+
+/* Save Animation is unavailable when nothing is animating */
+.ga-btn-row .tp-btnv_b:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
